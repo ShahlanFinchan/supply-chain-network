@@ -1,0 +1,1113 @@
+---
+title: "Mapping Corporate Supply-Chain Networks"
+author: "Shahlan Finchan"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: sandstone
+---
+
+<style>
+body {
+  background-color: #F5F1E7;
+  color: #314D3B;
+  font-family: Georgia, serif;
+}
+
+.main-container {
+  background-color: #F5F1E7;
+}
+
+h1, h2, h3 {
+  color: #314D3B;
+}
+
+h1 {
+  border-bottom: 2px solid #A9B99A;
+  padding-bottom: 10px;
+}
+
+h2 {
+  border-bottom: 1px solid #D8D1C1;
+  padding-bottom: 6px;
+}
+
+a {
+  color: #647B63;
+}
+
+pre {
+  border: 1px solid #D8D1C1;
+  background-color: #F0EBDD;
+}
+
+code {
+  color: #314D3B;
+}
+</style>
+
+
+```{r banner, echo=FALSE, out.width="100%", fig.height=2.5, fig.align="center"}
+
+# Here I add the supply-chain image to introduce the project
+knitr::include_graphics("Supply.jpeg")
+
+```
+Source: Logmore, "History of Supply Chain Management" (https://www.logmore.com/post/history-of-supply-chain-management/).
+
+
+# Introduction
+
+Corporate supply chains are rarely simple straight lines from a single producer to a buyer. Instead, businesses are embedded in sprawling networks of supplier and customer relationships that cross industry boundaries and create deep patterns of mutual dependence. Examining these connections through network analysis provides a way to understand the structure of corporate supply chains, identify highly connected companies, and explore how relationships extend across different industry sectors rather than remaining isolated within a single market. This project uses the Sectivia Supply Chain Dataset to construct and visualize a directed network of corporate supplier-customer relationships. Representing the data as a directed network is important because it captures the direction of supply flows from providers to buyers, distinguishing between companies that primarily supply goods or services and those that primarily receive them. Using R, I pursue three main objectives:
+
+(1) Examine overall network structure and sector distribution: Analyze the broad structural patterns of the network and explore how companies are distributed across different industry sectors.
+(2) Investigate the positions of individual companies: Measure degree centrality to identify firms with the most direct supplier and customer connections, and use betweenness centrality to find companies that act as bridges between different parts of the network.
+(3) Visualize the network across multiple perspectives: Develop network visualizations that move from a broad overview of the entire supply chain to a closer examination of highly connected companies and key relationships.
+
+The guiding research question guiding this project is:
+
+**How are companies connected through supplier-customer relationships, and which companies occupy important positions in the network?**
+
+By combining network visualization with quantitative measures, this project explores how corporate relationships are organized and how individual companies contribute to the structure of the broader supply-chain network.
+
+
+# Data and Network Setup
+
+## Data Description
+
+This project uses the Sectivia Supply Chain Dataset, a publicly available collection of documented supplier-customer relationships between companies across multiple industries. The dataset contains 382 companies and 583 supplier-customer relationships. The companies represent the nodes (vertices) in the network, while the documented supplier-customer relationships represent the edges (ties). Each node represents an individual company, and each directed edge identifies a supplier-customer relationship between two companies. The dataset includes company information such as company names, stock tickers, industry sectors, and value-chain segments. The relationship data identify the supplier and customer, describe what each supplier provides, and include sources documenting the relationship. Sectivia covers U.S.-listed companies and the dataset contains eight industry sectors and documents relationships dating from 2021 onward. According to Sectivia, the relationships were manually assembled using company filings, investor presentations, product documentation, and industry reporting. Each documented relationship includes a source.
+
+For this project, I use two CSV files from Sectivia. The `sectivia-companies.csv` file contains company information and attributes, while `sectivia-relations.csv` contains supplier-customer relationships. The network is treated as a directed network because supplier-customer relationships have a specific direction. An edge begins at the supplier and points toward the customer.
+
+**Data source:** [Sectivia Open Dataset](https://sectivia.com/dataset/)
+
+**License:** CC BY 4.0
+
+**Attribution:** Supply-chain data: Sectivia (https://sectivia.com), CC BY 4.0.
+
+
+## Packages and Data Import
+
+```{r setup, message=FALSE, warning=FALSE}
+
+# Here I load the packages I will use
+library(tidyverse)
+library(igraph)
+library(ggraph)
+library(tidygraph)
+library(knitr)
+library(kableExtra)
+
+# Here I read the company and relationship datasets
+companies <- read_csv(
+  "sectivia-companies.csv",
+  show_col_types = FALSE
+)
+
+relations <- read_csv(
+  "sectivia-relations.csv",
+  show_col_types = FALSE
+)
+
+# Here I check the dimensions of both datasets
+dim(companies)
+dim(relations)
+
+# Here I inspect the company dataset
+head(companies)
+
+# Here I inspect the relationship dataset
+head(relations)
+
+# Here I check the column names in both datasets
+names(companies)
+names(relations)
+
+```
+
+
+# Network Visualization and Analysis
+
+## Creating the Network
+
+```{r network-setup, message=FALSE, warning=FALSE}
+
+# Here I prepare the company information for the network nodes
+nodes <- companies %>%
+  transmute(
+    name = as.character(id),
+    company_name = as.character(name),
+    ticker,
+    sector,
+    segment,
+    country
+  )
+
+# Here I prepare the supplier-customer relationships for the edges
+edges <- relations %>%
+  transmute(
+    from = as.character(supplier_id),
+    to = as.character(customer_id),
+    relationship = what,
+    source,
+    customer_share_pct
+  )
+
+# Here I check whether all relationship endpoints match company nodes
+unmatched_relations <- edges %>%
+  filter(
+    !from %in% nodes$name |
+      !to %in% nodes$name
+  )
+
+# Here I count the relationships that do not match company nodes
+nrow(unmatched_relations)
+
+# Here I remove relationships whose companies are not in the node dataset
+edges <- edges %>%
+  filter(
+    from %in% nodes$name,
+    to %in% nodes$name
+  )
+
+# Here I create the directed supplier-customer network
+supply_graph <- graph_from_data_frame(
+  d = edges,
+  vertices = nodes,
+  directed = TRUE
+)
+
+# Here I calculate incoming connections for each company
+V(supply_graph)$in_degree <- degree(
+  supply_graph,
+  mode = "in"
+)
+
+# Here I calculate outgoing connections for each company
+V(supply_graph)$out_degree <- degree(
+  supply_graph,
+  mode = "out"
+)
+
+# Here I calculate each company's total number of connections
+V(supply_graph)$total_degree <- degree(
+  supply_graph,
+  mode = "all"
+)
+
+# Here I calculate betweenness centrality
+V(supply_graph)$betweenness <- betweenness(
+  supply_graph,
+  directed = TRUE,
+  normalized = TRUE
+)
+
+# Here I rank companies by their total number of connections
+V(supply_graph)$degree_rank <- rank(
+  -V(supply_graph)$total_degree,
+  ties.method = "min"
+)
+
+# Here I check the size and structure of the network
+vcount(supply_graph)
+ecount(supply_graph)
+is_directed(supply_graph)
+
+```
+
+To construct the network, I combine the company dataset with the relationship dataset so that individual firms and their connections can be analyzed together. Within this structure, each company is represented as a node, and each documented supplier-customer relationship is represented as a directed edge. Every edge runs from the supplier to the customer, preserving the direction of the supply flow. This setup makes it possible to distinguish between businesses that primarily act as suppliers to other firms and those that primarily operate as buyers receiving goods or services. Building on this structure, the network metrics calculated in R help examine how companies are connected across the supply chain. Specifically, in-degree measures the number of documented suppliers a company relies on, while out-degree captures the number of documented customers a company supplies. Total degree combines both incoming and outgoing ties to show a company's overall volume of direct connections. Finally, betweenness centrality evaluates how often a company sits along the shortest paths connecting other firms, helping identify businesses that act as critical bridges or intermediaries across different parts of the network.
+
+
+
+## Company Distribution by Sector
+
+```{r sector-chart, fig.width=9, fig.height=6}
+
+# Here I count the number of companies in each sector
+sector_counts <- companies %>%
+  filter(!is.na(sector)) %>%
+  count(sector, name = "company_count") %>%
+  mutate(
+    sector_label = case_when(
+      sector == "ai" ~ "AI",
+      sector == "elbil" ~ "Electric vehicles",
+      sector == "energi" ~ "Energy",
+      sector == "finans" ~ "Finance",
+      sector == "forsvar" ~ "Defense",
+      sector == "industri" ~ "Industry",
+      sector == "medicin" ~ "Medicine",
+      sector %in% c("raavare", "raavarer") ~ "Materials",
+      TRUE ~ sector
+    )
+  ) %>%
+  arrange(company_count)
+
+# Here I create a chart showing the number of companies in each sector
+sector_plot <- ggplot(
+  sector_counts,
+  aes(
+    x = reorder(sector_label, company_count),
+    y = company_count
+  )
+) +
+  geom_col(
+    fill = "#647B63",
+    width = 0.7
+  ) +
+  geom_text(
+    aes(label = company_count),
+    hjust = -0.2,
+    color = "#314D3B",
+    size = 3.5
+  ) +
+  coord_flip() +
+  expand_limits(
+    y = max(sector_counts$company_count) * 1.15
+  ) +
+  labs(
+    title = "Companies Represented Across Industry Sectors",
+    subtitle = "Number of companies included in the Sectivia dataset",
+    x = NULL,
+    y = "Number of companies"
+  ) +
+  theme_minimal(base_family = "Georgia") +
+  theme(
+    plot.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(
+      color = "#314D3B"
+    ),
+    plot.title = element_text(
+      color = "#314D3B",
+      face = "bold"
+    ),
+    plot.subtitle = element_text(
+      color = "#647B63"
+    )
+  )
+
+# Here I display the sector chart
+print(sector_plot)
+
+```
+
+The sector distribution shows that AI is the most represented
+industry in the dataset, with 89 companies, followed by energy
+with 63. Finance, medicine, and defense also have substantial
+representation, while materials and electric vehicles have
+fewer companies.
+
+This distribution provides useful context for interpreting the
+network because sectors with more represented companies have
+more potential participants in the documented relationships.
+The larger representation of AI is particularly relevant when
+considering the number of AI-related connections in the
+network. However, the number of companies in a sector does not
+necessarily indicate how interconnected that sector is or how
+important its relationships are. The sector relationship chart
+provides a more direct way to examine those connections.
+
+
+## Supplier-Customer Relationships Across Sectors
+
+```{r sector-relationships, fig.width=10, fig.height=7}
+
+# Here I connect each supplier to its industry sector
+sector_relationships <- edges %>%
+  left_join(
+    nodes %>%
+      select(
+        name,
+        supplier_sector = sector
+      ),
+    by = c("from" = "name")
+  ) %>%
+
+  # Here I connect each customer to its industry sector
+  left_join(
+    nodes %>%
+      select(
+        name,
+        customer_sector = sector
+      ),
+    by = c("to" = "name")
+  ) %>%
+
+  # Here I count relationships between each sector combination
+  filter(
+    !is.na(supplier_sector),
+    !is.na(customer_sector)
+  ) %>%
+  count(
+    supplier_sector,
+    customer_sector,
+    name = "relationship_count"
+  ) %>%
+
+  # Here I give the sector names easier-to-read labels
+  mutate(
+    supplier_label = case_when(
+      supplier_sector == "ai" ~ "AI",
+      supplier_sector == "elbil" ~ "Electric vehicles",
+      supplier_sector == "energi" ~ "Energy",
+      supplier_sector == "finans" ~ "Finance",
+      supplier_sector == "forsvar" ~ "Defense",
+      supplier_sector == "industri" ~ "Industry",
+      supplier_sector == "medicin" ~ "Medicine",
+      supplier_sector %in% c("raavare", "raavarer") ~ "Materials",
+      TRUE ~ supplier_sector
+    ),
+    customer_label = case_when(
+      customer_sector == "ai" ~ "AI",
+      customer_sector == "elbil" ~ "Electric vehicles",
+      customer_sector == "energi" ~ "Energy",
+      customer_sector == "finans" ~ "Finance",
+      customer_sector == "forsvar" ~ "Defense",
+      customer_sector == "industri" ~ "Industry",
+      customer_sector == "medicin" ~ "Medicine",
+      customer_sector %in% c("raavare", "raavarer") ~ "Materials",
+      TRUE ~ customer_sector
+    )
+  ) %>%
+
+  # Here I combine the supplier and customer sectors into one label
+  mutate(
+    sector_pair = paste(
+      supplier_label,
+      "to",
+      customer_label
+    )
+  ) %>%
+
+  # Here I keep the 12 most common sector combinations
+  slice_max(
+    order_by = relationship_count,
+    n = 12,
+    with_ties = FALSE
+  ) %>%
+  arrange(relationship_count)
+
+# Here I create a horizontal bar chart of the most common combinations
+sector_relationship_plot <- ggplot(
+  sector_relationships,
+  aes(
+    x = reorder(sector_pair, relationship_count),
+    y = relationship_count
+  )
+) +
+  geom_col(
+    fill = "#8A7658",
+    width = 0.7
+  ) +
+  geom_text(
+    aes(label = relationship_count),
+    hjust = -0.2,
+    color = "#314D3B",
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Most Common Supplier-Customer Sector Relationships",
+    subtitle = "Top 12 combinations of supplier and customer industries",
+    x = NULL,
+    y = "Number of documented relationships",
+    caption = "Direction runs from supplier sector to customer sector"
+  ) +
+  theme_minimal(base_family = "Georgia") +
+  theme(
+    plot.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(
+      color = "#314D3B"
+    ),
+    plot.title = element_text(
+      color = "#314D3B",
+      face = "bold"
+    ),
+    plot.subtitle = element_text(
+      color = "#647B63"
+    ),
+    plot.caption = element_text(
+      color = "#647B63"
+    )
+  )
+
+# Here I display the sector relationship chart
+print(sector_relationship_plot)
+
+```
+
+The sector-to-sector chart shows that the most frequently
+documented relationships occur between companies within the
+same industry. AI-to-AI relationships are especially prominent,
+with 151 connections, substantially more than any other
+combination. Finance-to-Finance, Defense-to-Defense, and
+Medicine-to-Medicine relationships also appear among the
+most common pairings. This suggests that several industries
+have relatively developed networks of documented relationships
+among companies within their own sectors. At the same time, the chart shows that supply chains extend
+beyond individual industry boundaries. Energy-to-AI is the
+most frequent cross-sector combination among the relationships
+displayed, with 33 connections. AI-to-Defense follows with
+26 connections. These relationships illustrate how companies
+in one industry can supply products or services that support
+businesses in another. For example, energy providers can support
+the electricity demands of AI-related infrastructure, while
+AI-related businesses can provide technology used in other
+industries.
+
+The contrast between the large number of AI-to-AI relationships
+and the smaller cross-sector combinations suggests that the
+documented AI network is particularly dense within its own
+sector, while also maintaining connections to other industries.
+The same-sector patterns are also visible for finance, defense,
+medicine, and energy. These results should be considered in relation to the overall
+composition of the dataset. AI is the most represented sector,
+so it has more companies that can potentially form documented
+relationships. Sectivia reports that 172 of the 583 documented
+links connect companies from different sectors, showing that
+cross-sector relationships are an important part of the dataset
+even though the most frequent individual combinations are
+primarily within sectors. This chart displays only the 12 most frequent combinations,
+so it does not represent every sector pairing. The counts
+also reflect the number of documented relationships rather
+than the financial value, volume, or importance of the
+transactions themselves.
+
+
+## Overall Network Visualization
+
+```{r full-network, fig.width=14, fig.height=11, out.width="100%"}
+
+# Here I create matching fill and outline colors for each sector
+sector_colors <- c(
+  "ai" = "#365C46",
+  "elbil" = "#66866A",
+  "energi" = "#91A77C",
+  "finans" = "#B6A27A",
+  "forsvar" = "#8B684F",
+  "industri" = "#52796F",
+  "medicin" = "#8A6B4F",
+  "raavare" = "#A58A67",
+  "raavarer" = "#A58A67"
+)
+
+# Here I create softer outlines that are slightly darker than each fill color
+sector_outline_colors <- c(
+  "ai" = "#2C4B3A",
+  "elbil" = "#56745C",
+  "energi" = "#7F966E",
+  "finans" = "#9C8A68",
+  "forsvar" = "#70523F",
+  "industri" = "#42645C",
+  "medicin" = "#70563F",
+  "raavare" = "#8D7656",
+  "raavarer" = "#8D7656"
+)
+
+# Here I set shared edge settings so both network plots look consistent
+network_edge_color <- "#A79D89"
+network_edge_alpha <- 0.38
+network_edge_width <- 0.4
+
+# Here I set the common styling for both network plots
+network_theme <- theme_void(base_family = "Georgia") +
+  theme(
+    plot.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    plot.title = element_text(
+      color = "#314D3B",
+      face = "bold",
+      size = 18
+    ),
+    plot.subtitle = element_text(
+      color = "#647B63",
+      size = 12
+    ),
+    plot.caption = element_text(
+      color = "#647B63"
+    ),
+    legend.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    legend.title = element_text(
+      color = "#314D3B",
+      face = "bold"
+    ),
+    legend.text = element_text(
+      color = "#314D3B"
+    )
+  )
+
+# Here I set a random seed so the layout is reproducible
+set.seed(123)
+
+# Here I create the full network plot
+full_network_plot <- ggraph(
+  supply_graph,
+  layout = "fr"
+) +
+  geom_edge_link(
+    color = network_edge_color,
+    alpha = network_edge_alpha,
+    linewidth = network_edge_width,
+    arrow = grid::arrow(
+      length = unit(1, "mm"),
+      type = "closed"
+    ),
+    end_cap = circle(1.2, "mm")
+  ) +
+  geom_node_point(
+    aes(
+      fill = sector,
+      color = sector,
+      size = total_degree
+    ),
+    shape = 21,
+    stroke = 0.35,
+    alpha = 0.97
+  ) +
+  geom_node_text(
+    aes(
+      label = ifelse(
+        degree_rank <= 20,
+        company_name,
+        ""
+      )
+    ),
+    repel = TRUE,
+    max.overlaps = Inf,
+    fontface = "bold",
+    size = 4.2,
+    color = "#314D3B",
+    box.padding = 0.5,
+    point.padding = 0.3
+  ) +
+  scale_fill_manual(
+    values = sector_colors,
+    na.value = "#D8D1C1",
+    guide = guide_legend(
+      override.aes = list(
+        size = 4.5,
+        alpha = 1,
+        stroke = 0.5
+      )
+    )
+  ) +
+  scale_color_manual(
+    values = sector_outline_colors,
+    na.value = "#B8AD99",
+    guide = "none"
+  ) +
+  scale_size_continuous(
+    range = c(2.5, 10),
+    trans = "sqrt"
+  ) +
+  labs(
+    title = "Corporate Supply-Chain Network",
+    subtitle = "The 20 most connected companies are labeled",
+    fill = "Industry sector",
+    size = "Total connections",
+    caption = "Source: Sectivia Supply Chain Dataset"
+  ) +
+  network_theme
+
+# Here I display the full network plot
+print(full_network_plot)
+
+```
+
+The overall network visualization reveals an uneven structure
+in the documented corporate supply-chain relationships.
+A relatively small number of companies occupy highly connected
+positions, while many others have fewer connections and appear
+toward the outer areas of the network. Amazon stands out as
+one of the largest nodes, alongside other highly connected
+companies such as Microsoft, Google, NVIDIA, Apple, and Meta. The network also shows that companies from different industry sectors are connected throughout the structure rather than
+forming completely separate industry groups. This is especially
+visible in the dense central area, where companies from multiple
+sectors appear alongside one another. At the same time, some
+smaller groupings are more visually distinct. For example,
+Boeing, RTX, and Lockheed Martin appear in a concentrated area,
+while McKesson and Cencora occupy more separated positions.
+These patterns suggest that companies can be connected within
+more localized groups while also participating in the broader
+supply-chain network.
+
+The distribution of node sizes highlights differences in the
+number of documented relationships across companies. While
+some businesses have many direct connections, most have
+considerably fewer. This indicates that connectivity is
+concentrated among a smaller set of companies rather than
+distributed evenly throughout the network. However, node size
+represents the number of recorded connections, not the financial
+value or importance of those relationships. The force-directed layout helps reveal these structural patterns
+by positioning connected companies closer together. These
+positions are intended to illustrate network relationships and
+should not be interpreted as geographic proximity or as
+definitive industry communities. Overall, the visualization
+shows a network with a dense central structure, smaller
+sector-related groupings, and companies occupying a range of
+positions between these areas.
+
+
+## A Closer Look at Highly Connected Companies
+
+This visualization focuses on the 15 companies with the highest
+number of connections in the full network and includes their
+direct suppliers and customers. It provides a closer look at
+how these companies relate to one another and to the broader
+network.
+
+```{r focused-network, fig.width=13, fig.height=9, out.width="100%"}
+
+# Here I identify the 15 companies with the most connections
+core_nodes <- V(supply_graph)$name[
+  order(
+    V(supply_graph)$total_degree,
+    decreasing = TRUE
+  )
+][1:min(15, vcount(supply_graph))]
+
+# Here I find the direct suppliers and customers of these companies
+neighbor_nodes <- unique(
+  unlist(
+    lapply(
+      core_nodes,
+      function(node) {
+        as_ids(
+          neighbors(
+            supply_graph,
+            node,
+            mode = "all"
+          )
+        )
+      }
+    )
+  )
+)
+
+# Here I combine the central companies with their direct neighbors
+focused_nodes <- unique(
+  c(core_nodes, neighbor_nodes)
+)
+
+# Here I create a network containing these companies and their neighbors
+focused_graph <- induced_subgraph(
+  supply_graph,
+  vids = focused_nodes
+)
+
+# Here I identify the central companies in the focused network
+V(focused_graph)$is_core <- V(focused_graph)$name %in% core_nodes
+
+# Here I make central companies larger than their neighbors
+V(focused_graph)$plot_size <- ifelse(
+  V(focused_graph)$is_core,
+  V(focused_graph)$total_degree,
+  2
+)
+
+# Here I label only the 15 selected companies
+V(focused_graph)$plot_label <- ifelse(
+  V(focused_graph)$is_core,
+  V(focused_graph)$company_name,
+  ""
+)
+
+# Here I set a random seed so the layout is reproducible
+set.seed(123)
+
+# Here I create the focused network
+focused_network_plot <- ggraph(
+  focused_graph,
+  layout = "kk"
+) +
+  geom_edge_link(
+    color = network_edge_color,
+    alpha = network_edge_alpha,
+    linewidth = network_edge_width,
+    arrow = grid::arrow(
+      length = unit(1, "mm"),
+      type = "closed"
+    ),
+    end_cap = circle(1.2, "mm")
+  ) +
+  geom_node_point(
+    aes(
+      fill = sector,
+      color = sector,
+      size = plot_size
+    ),
+    shape = 21,
+    stroke = 0.35,
+    alpha = 0.97
+  ) +
+  geom_node_text(
+    aes(
+      label = plot_label
+    ),
+    repel = TRUE,
+    max.overlaps = Inf,
+    fontface = "bold",
+    size = 4.5,
+    color = "#263F30",
+    box.padding = 0.7,
+    point.padding = 0.5
+  ) +
+  scale_fill_manual(
+    values = sector_colors,
+    na.value = "#D8D1C1",
+    guide = guide_legend(
+      override.aes = list(
+        size = 4.5,
+        alpha = 1,
+        stroke = 0.5
+      )
+    )
+  ) +
+  scale_color_manual(
+    values = sector_outline_colors,
+    na.value = "#B8AD99",
+    guide = "none"
+  ) +
+  scale_size_continuous(
+    range = c(3, 12),
+    trans = "sqrt",
+    guide = "none"
+  ) +
+  labs(
+    title = "Connections Among Highly Connected Companies",
+    subtitle = "Top 15 companies and their direct suppliers and customers",
+    fill = "Industry sector",
+    caption = "Larger nodes represent the 15 most connected companies"
+  ) +
+  network_theme
+
+# Here I display the focused network
+print(focused_network_plot)
+
+```
+
+The focused network provides a closer view of the 15 companies
+with the highest total number of documented connections and
+the surrounding companies connected to them. A dense cluster
+appears around several technology companies, including Amazon,
+Google, Apple, Microsoft, NVIDIA, AMD, Intel, and Meta. Their
+positions and overlapping connections illustrate how these
+companies are embedded within a highly interconnected part
+of the network. Rather than appearing as completely separate
+hubs, many of these companies share connections within the same
+broader network area.
+
+Amazon is particularly prominent in this group, with a large
+node and a central position among several other highly connected
+companies. However, the visualization also shows that high
+connectivity does not necessarily place every company within
+the same interconnected cluster. Boeing, RTX, and Lockheed
+Martin form a more distinct grouping toward the upper portion
+of the graph. Cencora and Volkswagen also occupy comparatively
+separate positions, with their own surrounding connections.
+These differences suggest that companies can have many
+documented relationships while participating in different parts
+of the network.
+
+The surrounding nodes further illustrate how the 15 highly
+connected companies relate to a broader set of businesses beyond
+the selected group. Some companies are connected to several of
+the larger nodes, while others appear to have more localized
+sets of relationships. This highlights differences in network
+position that would not be apparent from ranking companies by
+their total number of connections alone. Overall, the focused
+visualization demonstrates that highly connected companies do
+not all occupy the same structural position: some are embedded
+within a dense network of interconnected businesses, while
+others are more closely associated with distinct groups or sets
+of direct connections.
+
+
+## Supplier and Customer Relationships of Highly Connected Companies
+
+```{r supplier-customer-chart, fig.width=10, fig.height=8}
+
+# Here I create a dataset containing each company's connection measures
+company_connections <- tibble(
+  company = V(supply_graph)$company_name,
+  ticker = V(supply_graph)$ticker,
+  sector = V(supply_graph)$sector,
+  suppliers = V(supply_graph)$in_degree,
+  customers = V(supply_graph)$out_degree,
+  total_connections = V(supply_graph)$total_degree,
+  betweenness = V(supply_graph)$betweenness
+) %>%
+  arrange(
+    desc(total_connections),
+    desc(betweenness)
+  )
+
+# Here I select the 15 companies with the most total connections
+top_15_connections <- company_connections %>%
+  slice_head(n = 15) %>%
+  arrange(total_connections)
+
+# Here I reshape the data so suppliers and customers can be compared
+supplier_customer_data <- top_15_connections %>%
+  select(
+    company,
+    suppliers,
+    customers,
+    total_connections
+  ) %>%
+  pivot_longer(
+    cols = c(suppliers, customers),
+    names_to = "relationship_type",
+    values_to = "relationship_count"
+  ) %>%
+  mutate(
+    relationship_type = recode(
+      relationship_type,
+      "suppliers" = "Suppliers",
+      "customers" = "Customers"
+    ),
+    company = factor(
+      company,
+      levels = top_15_connections$company
+    )
+  )
+
+# Here I create a grouped bar chart comparing incoming and outgoing connections
+supplier_customer_plot <- ggplot(
+  supplier_customer_data,
+  aes(
+    x = company,
+    y = relationship_count,
+    fill = relationship_type
+  )
+) +
+  geom_col(
+    position = position_dodge(width = 0.75),
+    width = 0.65
+  ) +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "Suppliers" = "#66866A",
+      "Customers" = "#8A7658"
+    )
+  ) +
+  labs(
+    title = "Supplier and Customer Relationships",
+    subtitle = "The 15 companies with the highest total connections",
+    x = NULL,
+    y = "Number of documented relationships",
+    fill = NULL
+  ) +
+  theme_minimal(base_family = "Georgia") +
+  theme(
+    plot.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.background = element_rect(
+      fill = "#F5F1E7",
+      color = NA
+    ),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(
+      color = "#314D3B"
+    ),
+    plot.title = element_text(
+      color = "#314D3B",
+      face = "bold"
+    ),
+    plot.subtitle = element_text(
+      color = "#647B63"
+    ),
+    legend.text = element_text(
+      color = "#314D3B"
+    ),
+    legend.position = "bottom"
+  )
+
+# Here I display the supplier and customer chart
+print(supplier_customer_plot)
+
+```
+
+The supplier and customer comparison shows that the most
+connected companies do not all have the same balance of
+incoming and outgoing relationships. Amazon has 22 documented
+suppliers and 28 customers, making it one of the most connected
+companies in both directions. Microsoft and Google also have
+relatively balanced relationships, with 18 suppliers and 15
+customers for Microsoft, and 17 suppliers and 15 customers
+for Google. Other companies show a more pronounced difference between
+the two types of connections. NVIDIA has 10 suppliers and
+19 customers, indicating that it supplies more companies than
+it receives supplies from in the documented network. AMD
+shows a similar pattern, with eight customers and only one
+supplier relationship. Intel also has more suppliers than
+customers, although the difference is less pronounced.
+
+In contrast, Apple, Meta, Boeing, and Lockheed Martin have
+substantially more incoming supplier relationships than
+outgoing customer relationships. Apple has 18 suppliers and
+two customers, while Boeing has 15 suppliers and two customers.
+Meta and Lockheed Martin each have 15 incoming relationships
+and no outgoing relationships recorded in this dataset. This
+does not mean that these companies have no customers in
+reality. It means that the dataset does not include outgoing
+supplier relationships for them. Volkswagen also stands out because it has 11 recorded
+customers and no incoming supplier relationships in the
+dataset. Its position contrasts with companies such as Apple
+and Boeing, which have many incoming relationships and
+relatively few outgoing ones. These differences show why total degree alone does not fully
+describe a company's position in the network. Two companies
+may have similar numbers of total connections but have
+different roles depending on whether those connections are
+primarily incoming or outgoing. The comparison therefore
+provides a more detailed picture of how the most connected
+companies participate in the documented supply-chain network.
+
+
+## Companies with the Most Supplier and Customer Relationships
+
+```{r centrality-table}
+
+# Here I select the ten companies with the most total connections
+top_companies <- company_connections %>%
+  slice_head(n = 10)
+
+# Here I create a styled table with a green header and soft green rows
+top_companies %>%
+  knitr::kable(
+    format = "html",
+    digits = 3,
+    caption = "Companies with the Highest Number of Documented Connections",
+    col.names = c(
+      "Company",
+      "Ticker",
+      "Sector",
+      "Suppliers",
+      "Customers",
+      "Total Connections",
+      "Betweenness"
+    )
+  ) %>%
+  kableExtra::kable_styling(
+    full_width = FALSE,
+    position = "center",
+    bootstrap_options = NULL
+  ) %>%
+  kableExtra::row_spec(
+    0,
+    background = "#314D3B",
+    color = "#FFFFFF",
+    bold = TRUE
+  ) %>%
+  kableExtra::row_spec(
+    seq(1, nrow(top_companies), by = 2),
+    background = "#E2EBDD",
+    color = "#314D3B"
+  ) %>%
+  kableExtra::row_spec(
+    seq(2, nrow(top_companies), by = 2),
+    background = "#F0F3E9",
+    color = "#314D3B"
+  )
+
+```
+
+The centrality table provides a more detailed comparison of
+companies than the network visualizations alone. Amazon has
+the highest number of documented connections, with 50 in
+total, including 22 suppliers and 28 customers. Microsoft
+and Google follow with 33 and 32 connections, respectively.
+NVIDIA also stands out, with 19 documented customer
+relationships. The balance between incoming and outgoing connections differs
+across companies. Amazon, Microsoft, Google, and NVIDIA have
+substantial numbers of both suppliers and customers. In
+contrast, Apple, Meta, Boeing, and Lockheed Martin have more
+incoming than outgoing relationships in this dataset. Meta
+and Lockheed Martin have no recorded outgoing relationships,
+meaning they appear primarily as recipients of documented
+supplies in the network.
+
+Betweenness provides another perspective on these companies.
+Although Amazon has the most direct connections, Boeing has
+the highest betweenness value among the ten companies shown,
+followed by Google. This suggests that having the greatest
+number of direct relationships does not necessarily mean
+occupying the most intermediary position within the network.
+Betweenness measures how often a company lies along shortest
+paths between other companies. It does not establish that a
+company controls those relationships or has greater economic
+influence. These measures describe the relationships documented in the
+dataset rather than the complete economic importance of each
+company. The number of connections does not account for the
+value, volume, or strategic importance of individual
+supplier-customer relationships.
+
+
+# Conclusion
+
+This project used network analysis and visualization to explore
+how companies are connected through documented supplier-customer
+relationships. The analysis revealed an uneven distribution of
+connections, with some companies occupying much more connected
+positions than others. Amazon had the highest number of direct
+connections among the companies examined, while the focused
+network showed that highly connected businesses can occupy
+different positions within the larger supply-chain structure. The sector-level analysis showed that the most frequent
+documented relationships often occur within the same industry,
+particularly in AI, finance, defense, medicine, and energy.
+At the same time, relationships such as Energy-to-AI and
+AI-to-Defense demonstrate how supply chains extend across
+industry boundaries. The supplier and customer comparison
+further showed that companies with many total connections
+can have different balances of incoming and outgoing
+relationships.
+
+The project also demonstrates that network position can be
+understood in more than one way. A high number of direct
+connections does not necessarily correspond to a high
+betweenness score, which captures a different aspect of a
+company's position in the network. However, the findings
+should be interpreted within the limits of the dataset. The
+relationships represent publicly documented connections rather
+than every relationship in the actual supply chain, and the
+analysis does not measure the financial value or volume of
+those connections. Future work could examine how these relationships change
+over time, compare connectivity across industries, and
+incorporate information about the scale or importance of
+individual supplier-customer relationships.
+
+
+
+
